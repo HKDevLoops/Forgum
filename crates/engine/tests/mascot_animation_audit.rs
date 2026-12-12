@@ -104,6 +104,28 @@ fn every_mascot_and_animation_is_structurally_sound() {
             continue;
         }
 
+        // Exact per-row glyph preservation: every non-space source glyph
+        // (minus continuation markers) must appear in the same framebuffer
+        // row, in order. This is the wide-glyph loss oracle.
+        for (i, line) in composed.lines().enumerate() {
+            if i >= H {
+                break;
+            }
+            let src: String = line
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != cow::WIDE_CONTINUATION)
+                .collect();
+            let got: String = base_rows[i]
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != cow::WIDE_CONTINUATION)
+                .collect();
+            if src != got && !src.starts_with(&got) {
+                failures.push(format!(
+                    "{name}/static: row {i} lost glyphs: src={src:?} got={got:?}"
+                ));
+            }
+        }
+
         for effect_name in ALL_EFFECTS.iter().chain(std::iter::once(&"default")) {
             checked += 1;
             let mut effect = effects::create_scene_effect(

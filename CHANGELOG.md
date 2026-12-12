@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The TUI unit test for the config-directory action no longer launches the real desktop file manager; path resolution and both status outcomes are tested directly.
 - Full mascot × animation audit (`crates/engine/tests/mascot_animation_audit.rs`, 132 mascots × 18 effect types): fixed Fly's bob truncating to zero, Float's default bob rounding to zero, invisible Pulse particles, particle emitters culled above the mascot cutoff, and confirmed every case now produces a changing frame without content collapse.
 - Serialized the golden-visual writer and regression reader so parallel test threads cannot read a golden hash mid-update.
+- Wide-glyph support for mascot art and text: engine strings are column-indexed (each wide glyph is followed by a zero-width continuation marker), the framebuffer clears both halves when either is overwritten, and the renderer never emits continuation cells. Fixes the broken Japanese kaomoji mascots (`charlie`, `ebi_furai`, `shikato`, `shrug`, `squid`) without changing ASCII output.
 
 ---
 

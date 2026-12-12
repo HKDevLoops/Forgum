@@ -273,6 +273,10 @@ impl AnsiRenderer {
             if x >= cols || y >= rows {
                 continue;
             }
+            // Continuation of a wide glyph: drawn by its leading cell.
+            if cells[y * cols + x].ch == crate::cow::WIDE_CONTINUATION {
+                continue;
+            }
             let (tx, ty, cell) = Self::compose_subcell(cells, cols, rows, self.subcell, x, y);
             // Several framebuffer cells can compose into the same terminal
             // cell (e.g. both halves of a half-block); emit it only once.
@@ -394,6 +398,12 @@ impl Renderer for AnsiRenderer {
             let (x0, y0) = damage[i];
             let idx = y0 * cols + x0;
             let cell0 = cells.get(idx).copied().unwrap_or_default();
+            // Continuation of a wide glyph: the terminal already advanced two
+            // columns when the leading glyph was written.
+            if cell0.ch == crate::cow::WIDE_CONTINUATION {
+                i += 1;
+                continue;
+            }
 
             if self.mode == RenderMode::Banner {
                 if y0 > cur_y {
@@ -487,8 +497,12 @@ impl Renderer for AnsiRenderer {
                     if nc.alpha == 0 || !color_close(nc.fg, cell0.fg) || nc.bg != cell0.bg {
                         break;
                     }
-                    let s = nc.ch.encode_utf8(&mut ch_buf);
-                    buf.extend_from_slice(s.as_bytes());
+                    // The continuation of a wide glyph is already covered by
+                    // the two columns its lead advanced: never emit it.
+                    if nc.ch != crate::cow::WIDE_CONTINUATION {
+                        let s = nc.ch.encode_utf8(&mut ch_buf);
+                        buf.extend_from_slice(s.as_bytes());
+                    }
                     run_len += 1;
                 }
                 cur_cursor = Some((x0 + run_len, y0));
@@ -1096,6 +1110,30 @@ mod tests {
             "Expected cursor move to row 2 col 3: {s}"
         );
         assert!(s.contains('Z'), "Expected character Z: {s}");
+    }
+
+    #[test]
+    fn ansi_renderer_skips_wide_continuation_cells() {
+        use crate::cow::WIDE_CONTINUATION;
+
+        let mut fb = FrameBuffer::new(10, 2);
+        let _ = fb.set(1, 0, FbCell::new('ツ', Color::WHITE));
+        let _ = fb.set(2, 0, FbCell::new(WIDE_CONTINUATION, Color::WHITE));
+
+        let mut out = Vec::new();
+        let mut renderer = AnsiRenderer::default();
+        // Include the continuation in the run explicitly: it must still never
+        // be emitted, even when it is contiguous with its lead.
+        let damage = vec![(1, 0), (2, 0)];
+        renderer
+            .render_damage(&mut out, &fb.back, fb.cols(), &damage)
+            .unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains('ツ'), "wide glyph must be written: {s:?}");
+        assert!(
+            !s.contains(WIDE_CONTINUATION),
+            "continuation marker must never reach the terminal: {s:?}"
+        );
     }
 
     #[test]

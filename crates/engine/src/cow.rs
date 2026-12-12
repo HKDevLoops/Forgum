@@ -511,7 +511,27 @@ pub fn expand_cow_with_landmarks(
         result.pop();
     }
 
-    (result, landmarks)
+    // Landmarks are recorded as byte offsets during in-place replacement.
+    // Convert them to terminal display columns *before* inserting
+    // continuation markers, so they stay valid in the column-indexed string.
+    let lines: Vec<&str> = result.lines().collect();
+    let landmarks: Vec<(usize, usize)> = landmarks
+        .into_iter()
+        .map(|(row, byte_col)| {
+            let col = lines
+                .get(row)
+                .map(|line| {
+                    line.char_indices()
+                        .take_while(|(b, _)| *b < byte_col)
+                        .map(|(_, c)| char_display_width(c))
+                        .sum()
+                })
+                .unwrap_or(byte_col);
+            (row, col)
+        })
+        .collect();
+
+    (columnize_wide_glyphs(&result), landmarks)
 }
 
 #[inline]
@@ -1305,13 +1325,43 @@ pub fn display_cells(line: &str) -> impl Iterator<Item = DisplayCell> + '_ {
     let mut column = 0usize;
     line.chars().filter_map(move |ch| {
         let width = char_display_width(ch);
-        if width == 0 {
+        if width == 0 && ch != '\n' && ch != '\t' {
             return None;
         }
         let cell = DisplayCell { column, ch, width };
         column = column.saturating_add(width);
         Some(cell)
     })
+}
+
+/// Zero-width marker inserted immediately after a wide (2-column) glyph.
+///
+/// With it, a string's **char index equals its terminal column**, so all
+/// existing `chars().enumerate()` draw loops stay correct. The renderer skips
+/// these cells; the terminal advances two columns when it draws the leading
+/// glyph.
+pub const WIDE_CONTINUATION: char = '\u{200B}';
+
+/// Make `text` column-indexed: wide glyphs are followed by
+/// [`WIDE_CONTINUATION`]. Newlines/tabs are preserved; other zero-width marks
+/// are dropped because a framebuffer cell holds a single `char`.
+pub fn columnize_wide_glyphs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\t' {
+            out.push(ch);
+            continue;
+        }
+        match char_display_width(ch) {
+            0 => {}
+            1 => out.push(ch),
+            _ => {
+                out.push(ch);
+                out.push(WIDE_CONTINUATION);
+            }
+        }
+    }
+    out
 }
 
 /// Best single-cell replacement for a wide glyph.
@@ -1354,6 +1404,10 @@ pub fn narrow_glyph(ch: char) -> char {
 pub fn single_cell_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
+        if ch == '\n' || ch == '\t' {
+            out.push(ch);
+            continue;
+        }
         match char_display_width(ch) {
             0 => {}
             1 => out.push(ch),
@@ -2384,6 +2438,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn columnize_wide_glyphs_makes_index_equal_column() {
+        let input = "aツb\n（x）";
+        let out = columnize_wide_glyphs(input);
+        assert_eq!(
+            out,
+            format!("aツ{WIDE_CONTINUATION}b\n（{WIDE_CONTINUATION}x）{WIDE_CONTINUATION}")
+        );
+        // Display width is unchanged, but now char index == terminal column.
+        assert_eq!(str_display_width(&out), str_display_width(input));
+        for line in out.lines() {
+            // One char per terminal cell: the wide glyph consumes two entries
+            // (itself + continuation), so char count equals display width and
+            // every index is a real column.
+            assert_eq!(
+                line.chars().count(),
+                str_display_width(line),
+                "columnized line must have one entry per column: {line:?}"
+            );
+        }
     }
 
     #[test]

@@ -223,12 +223,40 @@ impl FrameBuffer {
             return false;
         }
         let i = y * self.width + x;
+
+        // Wide glyphs occupy a lead cell plus a continuation cell. Overwriting
+        // either half must clear the other, or the terminal renders half a
+        // glyph (or skips a column that is now empty).
+        if self.back[i].ch == crate::cow::WIDE_CONTINUATION && x > 0 {
+            self.clear_cell(i - 1);
+        }
+        if x + 1 < self.width && self.back[i + 1].ch == crate::cow::WIDE_CONTINUATION {
+            self.clear_cell(i + 1);
+        }
+
         self.back[i] = cell;
-        if cell != self.front[i] && !self.dirty[i] {
-            self.dirty[i] = true;
-            self.damage_list.push((x, y));
+        // A continuation is written as part of its leading glyph; marking it
+        // damaged would make the renderer write a zero-width cell on its own.
+        if cell.ch != crate::cow::WIDE_CONTINUATION {
+            self.mark_damaged(i);
         }
         true
+    }
+
+    /// Blank a cell and record the damage.
+    fn clear_cell(&mut self, i: usize) {
+        if self.back[i].ch != ' ' {
+            self.back[i] = Cell::empty();
+            self.mark_damaged(i);
+        }
+    }
+
+    /// Mark cell `i` damaged if it differs from the last drawn frame.
+    fn mark_damaged(&mut self, i: usize) {
+        if self.back[i] != self.front[i] && !self.dirty[i] {
+            self.dirty[i] = true;
+            self.damage_list.push((i % self.width, i / self.width));
+        }
     }
 
     /// Read a cell from the front buffer.
@@ -287,6 +315,10 @@ impl FrameBuffer {
             let row_offset = y * self.width;
             for x in 0..self.width {
                 let i = row_offset + x;
+                // Continuation cells are drawn by their leading wide glyph.
+                if self.back[i].ch == crate::cow::WIDE_CONTINUATION {
+                    continue;
+                }
                 if self.front[i].alpha > 0 && self.back[i].alpha == 0 && !self.dirty[i] {
                     out.push((x, y));
                 }
@@ -813,6 +845,33 @@ mod tests {
         // In bounds
         assert!(fb.set(0, 0, Cell::new('x', Color::WHITE)));
         assert!(fb.set(1, 1, Cell::new('x', Color::WHITE)));
+    }
+
+    #[test]
+    fn wide_glyph_pair_is_kept_consistent() {
+        use crate::cow::WIDE_CONTINUATION;
+
+        let mut fb = FrameBuffer::new(10, 2);
+        fb.set(1, 0, Cell::new('ツ', Color::WHITE));
+        fb.set(2, 0, Cell::new(WIDE_CONTINUATION, Color::WHITE));
+        // The continuation is drawn by its lead: never damaged on its own.
+        assert!(
+            fb.compute_damage().iter().all(|&(x, _)| x != 2),
+            "continuation cell must not be in the damage list"
+        );
+        fb.swap();
+
+        // Overwriting the continuation clears the leading half.
+        fb.set(2, 0, Cell::new('X', Color::WHITE));
+        assert_eq!(fb.get_back(1, 0).ch, ' ');
+        assert_eq!(fb.get_back(2, 0).ch, 'X');
+
+        fb.set(1, 0, Cell::new('ツ', Color::WHITE));
+        fb.set(2, 0, Cell::new(WIDE_CONTINUATION, Color::WHITE));
+        fb.swap();
+        // Overwriting the lead clears the continuation.
+        fb.set(1, 0, Cell::new('Y', Color::WHITE));
+        assert_eq!(fb.get_back(2, 0).ch, ' ');
     }
 
     #[test]
