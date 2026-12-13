@@ -151,6 +151,34 @@ pub fn load_cow_with_landmarks(
     (expanded, final_landmarks)
 }
 
+/// All mascot names available from the bundled data dir and the user's
+/// custom cows directory, sorted and deduplicated.
+pub fn mascot_names(data_dir: &Path) -> Vec<String> {
+    fn collect(dir: &Path, names: &mut Vec<String>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            names.extend(rd.flatten().filter_map(|e| {
+                let p = e.path();
+                if p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cow"))
+                {
+                    p.file_stem().map(|s| s.to_string_lossy().into_owned())
+                } else {
+                    None
+                }
+            }));
+        }
+    }
+
+    let mut names = Vec::new();
+    collect(&data_dir.join("Cows"), &mut names);
+    if let Some(custom) = custom_cows_dir() {
+        collect(&custom, &mut names);
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// If `cow_name` is `"random"`, pick a random `.cow` file from the data
 /// directory and the user's custom cows directory, and return its basename.
 /// Otherwise return `cow_name` unchanged.

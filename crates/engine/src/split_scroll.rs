@@ -82,11 +82,11 @@ pub fn resolve_split_dispatch(config: &SceneConfig) -> SplitDispatch {
     if mode == Some("native") {
         return SplitDispatch::Native;
     }
-    if config.background
-        || config.split_scroll
-        || mode == Some("decstbm")
-        || mode == Some("bounded")
-    {
+    // A split layout is a background/shell-integration concern. A bare
+    // `split_mode` preference in the config must not send a direct
+    // invocation into the background loop, which never reads keys and so
+    // cannot be stopped with q/Ctrl+C. Shell hooks pass --background.
+    if config.background || config.split_scroll {
         return SplitDispatch::Background;
     }
     SplitDispatch::Foreground
@@ -420,8 +420,18 @@ mod tests {
         cfg.split_scroll = true;
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Foreground);
 
+        // A bare split_mode preference is for the shell integration; a direct
+        // invocation stays foreground so q/Ctrl+C keep working.
         let cfg = SceneConfig {
             split_mode: Some("decstbm".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Foreground);
+
+        // The hook passes --background, which still selects the split loop.
+        let cfg = SceneConfig {
+            split_mode: Some("decstbm".into()),
+            background: true,
             ..Default::default()
         };
         assert_eq!(resolve_split_dispatch(&cfg), SplitDispatch::Background);

@@ -2316,8 +2316,11 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
     }
     // Normalize split_mode (CLI or config file) into the canonical vocabulary
     // the dispatcher understands, then apply its direct effects: `disabled`
-    // overrides any --split-scroll/reserve flags, `decstbm`/`bounded` enable
-    // DECSTBM split-scroll. Unknown values warn and fall back to auto (None).
+    // overrides any --split-scroll/reserve flags; an explicit CLI
+    // `--split-mode decstbm|bounded` enables DECSTBM split-scroll. A
+    // config-file preference is for the shell integration (hooks pass
+    // --background) and must not send a direct run into the input-less
+    // background loop. Unknown values warn and fall back to auto (None).
     {
         let raw_split_mode = cfg.split_mode.clone();
         cfg.split_mode = crate::split_scroll::normalize_split_mode_value(raw_split_mode.as_deref());
@@ -2334,7 +2337,9 @@ pub fn build_scene_config(args: &Args) -> Result<SceneConfig, String> {
         }
         match cfg.split_mode.as_deref() {
             Some("disabled") => cfg.split_scroll = false,
-            Some("decstbm") | Some("bounded") => cfg.split_scroll = true,
+            Some("decstbm") | Some("bounded") if args.split_mode.is_some() => {
+                cfg.split_scroll = true;
+            }
             _ => {}
         }
     }

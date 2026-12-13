@@ -701,6 +701,141 @@ impl SimState {
         self.effect.update(dt_f32, self.fb.width, self.fb.height);
     }
 
+    /// Every `thought_interval` seconds, rotate the thought text and every
+    /// category enabled by `random` (mascot, scenery, effect).
+    fn rotate_scene_if_due(&mut self) {
+        let interval = self.config.thought_interval;
+        if interval == 0
+            || self.last_thought_rotate.elapsed() < Duration::from_secs(interval as u64)
+        {
+            return;
+        }
+        self.last_thought_rotate = Instant::now();
+
+        let random = self.config.random.clone();
+        let coords = crate::random_engine::advance_and_sample();
+        let mut rebuild = false;
+        let mut scenery_changed = false;
+
+        if random.as_ref().is_some_and(|r| r.randomizes_mascot()) {
+            let names = crate::cow::mascot_names(&self.data_dir);
+            if let Some(picked) = coords.pick_from_slice(&names, coords.u_mascot) {
+                self.config.cow = picked.clone();
+                self.cow_dna = crate::dna::resolve_cow_dna(&self.data_dir, &self.config.cow);
+                let profile = crate::scenery::get_animal_profile(&self.config.cow);
+                if self.config.eyes.is_empty() || self.config.eyes == "oo" {
+                    self.config.eyes = profile.eyes.to_string();
+                }
+                if self.config.tongue.is_empty() || self.config.tongue == "  " {
+                    self.config.tongue = profile.tongue.to_string();
+                }
+                if let Some(ref pal_str) = self.config.palette {
+                    let hexes: Vec<String> = pal_str
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if !hexes.is_empty() {
+                        self.cow_dna.palette = hexes;
+                    }
+                } else {
+                    let natural = crate::color::get_natural_hex_palette(&self.config.cow);
+                    if !natural.is_empty() {
+                        self.cow_dna.palette = natural.iter().map(|&s| s.to_string()).collect();
+                    }
+                }
+                rebuild = true;
+            }
+        }
+
+        if random.as_ref().is_some_and(|r| r.randomizes_scenery()) {
+            let env = *coords
+                .pick_from_slice(crate::scenery::EnvironmentStyle::ALL_NON_NONE, coords.u_env)
+                .unwrap_or(&crate::scenery::EnvironmentStyle::Pasture);
+            let road = *coords
+                .pick_from_slice(crate::scenery::RoadStyle::ALL_NON_NONE, coords.u_road)
+                .unwrap_or(&crate::scenery::RoadStyle::Dirt);
+            let mountain = *coords
+                .pick_from_slice(
+                    crate::scenery::MountainStyle::ALL_NON_NONE,
+                    coords.u_mountain,
+                )
+                .unwrap_or(&crate::scenery::MountainStyle::Hills);
+            self.scenery = (mountain, road, env);
+            self.config.environment = Some(env.as_str().to_string());
+            self.config.road = Some(road.as_str().to_string());
+            self.config.mountain = Some(mountain.as_str().to_string());
+            self.scenery_cache.clear();
+            scenery_changed = true;
+        }
+
+        if random.as_ref().is_some_and(|r| r.randomizes_fx()) {
+            let picked = *coords
+                .pick_from_slice(crate::effects::ALL_EFFECTS, coords.u_effect)
+                .unwrap_or(&"breathe");
+            self.config.effect = picked.to_string();
+            self.config.animation_type = Some(picked.to_string());
+            self.config.animation = Some(
+                if picked == "static" {
+                    "static"
+                } else {
+                    "dynamic"
+                }
+                .to_string(),
+            );
+            rebuild = true;
+        }
+
+        // Thought rotation keeps its historical behavior (interval-driven,
+        // independent of `random`).
+        if let Some(new_thought) = crate::fortune::random_fortune(&self.data_dir) {
+            self.config.text = new_thought;
+            rebuild = true;
+        }
+
+        if rebuild {
+            let thoughts_glyph = if self.config.think { " " } else { "\\" };
+            let cow_raw = crate::cow::load_cow(
+                &self.config.cow,
+                &self.data_dir,
+                &self.config.eyes,
+                &self.config.tongue,
+                thoughts_glyph,
+            );
+            let cow_text =
+                crate::cow::compose_scene_with_mode(&cow_raw, &self.config.text, self.config.think);
+            if let Ok(mut lock) = self.active_composed.write() {
+                *lock = cow_text.clone();
+            }
+            self.cow_foot_y = effects::find_cow_foot_y(&cow_text);
+            self.effect = effects::create_scene_effect(
+                &self.config.effect,
+                cow_text,
+                self.cow_dna.clone(),
+                self.instance_id,
+                &self.config.color_mode,
+            );
+        }
+        if rebuild || scenery_changed {
+            let has_scenery_motion = self.scenery.0 != crate::scenery::MountainStyle::None
+                || self.scenery.1 != crate::scenery::RoadStyle::None
+                || self.scenery.2 != crate::scenery::EnvironmentStyle::None;
+            self.scheduler.is_dynamic = (self.config.effect != "static"
+                && self.config.effect != "none")
+                || has_scenery_motion;
+            self.need_full_redraw = true;
+            crate::log_info!(
+                "engine",
+                "Random rotation: cow={} env={:?} road={:?} mountain={:?} effect={}",
+                self.config.cow,
+                self.config.environment,
+                self.config.road,
+                self.config.mountain,
+                self.config.effect
+            );
+        }
+    }
+
     /// Render simulation snapshot at current elapsed clock into a pre-allocated FrameBufferSlot.
     pub fn tick_render_slot(&mut self, alpha: f32, elapsed_secs: f32, slot: &mut FrameBufferSlot) {
         // Phase 1.6: O(1) mass-dealloc of last frame's scratch.
@@ -708,41 +843,7 @@ impl SimState {
 
         self.elapsed = elapsed_secs;
 
-        // Periodic thought rotation if thought_interval > 0
-        let thought_interval = self.config.thought_interval;
-        if thought_interval > 0
-            && self.last_thought_rotate.elapsed() >= Duration::from_secs(thought_interval as u64)
-        {
-            self.last_thought_rotate = Instant::now();
-            if let Some(new_thought) = crate::fortune::random_fortune(&self.data_dir) {
-                self.config.text = new_thought;
-                let thoughts_glyph = if self.config.think { " " } else { "\\" };
-                let cow_raw = crate::cow::load_cow(
-                    &self.config.cow,
-                    &self.data_dir,
-                    &self.config.eyes,
-                    &self.config.tongue,
-                    thoughts_glyph,
-                );
-                let cow_text = crate::cow::compose_scene_with_mode(
-                    &cow_raw,
-                    &self.config.text,
-                    self.config.think,
-                );
-                if let Ok(mut lock) = self.active_composed.write() {
-                    *lock = cow_text.clone();
-                }
-                self.cow_foot_y = effects::find_cow_foot_y(&cow_text);
-                self.effect = effects::create_scene_effect(
-                    &self.config.effect,
-                    cow_text,
-                    self.cow_dna.clone(),
-                    self.instance_id,
-                    &self.config.color_mode,
-                );
-                self.need_full_redraw = true;
-            }
-        }
+        self.rotate_scene_if_due();
 
         // Clear back buffer.
         self.fb.clear();
