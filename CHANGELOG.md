@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wide-glyph support for mascot art and text: engine strings are column-indexed (each wide glyph is followed by a zero-width continuation marker), the framebuffer clears both halves when either is overwritten, and the renderer never emits continuation cells. Fixes the broken Japanese kaomoji mascots (`charlie`, `ebi_furai`, `shikato`, `shrug`, `squid`) without changing ASCII output.
 - Infinite animations now stay stoppable with `q`/Ctrl+C when the config contains a bare `split_mode` preference: split dispatch is reserved for background/shell-integration runs (hooks pass `--background`), and an explicit CLI `--split-mode` still selects it.
 - `random` now re-rolls during a run: every `thought_interval` seconds it rotates the mascot, scenery (environment/road/mountain) and effect for the categories it enables, in addition to the thought text. Previously mascot/scenery/effect were chosen only once at startup, so an infinite animation never appeared to rotate.
+- Habitat-remap hints are emitted at most once per process: stderr writes during an animation scrolled the alternate screen and left stale/duplicated mascot rows.
 
 ---
 

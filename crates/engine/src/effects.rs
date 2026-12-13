@@ -10,6 +10,18 @@ use crate::easing;
 use crate::framebuffer::{Cell, Color, FrameBuffer};
 use crate::particles::{seed_frame_rng, spawn_for_type, ParticlePool};
 
+/// Announce a habitat remap at most once per call site per process.
+///
+/// The animation owns the terminal: a mid-run stderr write scrolls the
+/// alternate screen and corrupts the mascot (seen as duplicated/stale rows).
+/// The startup hint is still shown before the screen is owned.
+macro_rules! warn_remap_once {
+    ($($arg:tt)*) => {{
+        static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+        WARN_ONCE.call_once(|| eprintln!($($arg)*));
+    }};
+}
+
 /// Trait for all animation effects.
 pub trait Effect: Send + Sync {
     /// Advance the effect by `dt` seconds.
@@ -4082,42 +4094,42 @@ pub fn create_scene_effect(
     ) {
         match dna.habitat {
             crate::dna::Habitat::Aquatic => {
-                eprintln!(
+                warn_remap_once!(
                     "forgum: Mascot is aquatic (habitat: aquatic). Remapping incompatible locomotion '{}' -> 'swim' (floating/swimming with bubbles) for biological consistency.",
                     eff
                 );
                 "swim".to_string()
             }
             crate::dna::Habitat::Aerial => {
-                eprintln!(
+                warn_remap_once!(
                     "forgum: Mascot is aerial flyer (habitat: aerial). Remapping incompatible locomotion '{}' -> 'fly' (atmospheric flight) for physical consistency.",
                     eff
                 );
                 "fly".to_string()
             }
             crate::dna::Habitat::Inanimate => {
-                eprintln!(
+                warn_remap_once!(
                     "forgum: Mascot is an inanimate structure/object (habitat: inanimate). Remapping incompatible locomotion '{}' -> 'pulse' for physical consistency.",
                     eff
                 );
                 "pulse".to_string()
             }
             crate::dna::Habitat::Ethereal => {
-                eprintln!(
+                warn_remap_once!(
                     "forgum: Mascot is an ethereal/cosmic entity (habitat: ethereal). Remapping incompatible locomotion '{}' -> 'float' for physical consistency.",
                     eff
                 );
                 "float".to_string()
             }
             crate::dna::Habitat::Serpentine => {
-                eprintln!(
+                warn_remap_once!(
                     "forgum: Mascot is a legless serpentine reptile (habitat: serpentine). Remapping incompatible locomotion '{}' -> 'sway' (undulating lateral slither) for biological consistency.",
                     eff
                 );
                 "sway".to_string()
             }
             crate::dna::Habitat::Sedentary => {
-                eprintln!(
+                warn_remap_once!(
                     "forgum: Mascot is a sedentary arboreal mammal (habitat: sedentary). Remapping incompatible locomotion '{}' -> 'sway' for biological consistency.",
                     eff
                 );
@@ -4128,7 +4140,7 @@ pub fn create_scene_effect(
     } else if matches!(eff.as_str(), "fly" | "flying")
         && dna.habitat == crate::dna::Habitat::Inanimate
     {
-        eprintln!(
+        warn_remap_once!(
             "forgum: Mascot is an inanimate structure/object (habitat: inanimate). Remapping incompatible locomotion '{}' -> 'pulse' for physical consistency.",
             eff
         );
