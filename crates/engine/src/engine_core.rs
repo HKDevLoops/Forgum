@@ -749,18 +749,12 @@ impl SimState {
         }
 
         if random.as_ref().is_some_and(|r| r.randomizes_scenery()) {
+            // Same habitat restriction as startup: only plausible places.
+            let env_slice = crate::scenery::allowed_environment_styles(&self.config.cow);
             let env = *coords
-                .pick_from_slice(crate::scenery::EnvironmentStyle::ALL_NON_NONE, coords.u_env)
+                .pick_from_slice(&env_slice, coords.u_env)
                 .unwrap_or(&crate::scenery::EnvironmentStyle::Pasture);
-            let road = *coords
-                .pick_from_slice(crate::scenery::RoadStyle::ALL_NON_NONE, coords.u_road)
-                .unwrap_or(&crate::scenery::RoadStyle::Dirt);
-            let mountain = *coords
-                .pick_from_slice(
-                    crate::scenery::MountainStyle::ALL_NON_NONE,
-                    coords.u_mountain,
-                )
-                .unwrap_or(&crate::scenery::MountainStyle::Hills);
+            let (mountain, road) = crate::scenery::environment_scenery_defaults(env);
             self.scenery = (mountain, road, env);
             self.config.environment = Some(env.as_str().to_string());
             self.config.road = Some(road.as_str().to_string());

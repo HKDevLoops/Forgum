@@ -7388,6 +7388,47 @@ export extern "forgum" [
     }
 
     /// Live Holographic Preview Canvas rendering ASCII mascot + procedural scenery & road.
+    /// Deterministic preview rotation for `random`.
+    ///
+    /// The preview is rendered statelessly at 30 FPS, so the selection is a
+    /// pure function of elapsed time and `thought_interval`: it advances one
+    /// step per interval and never mutates the saved configuration. Returns
+    /// `None` when random is not enabled.
+    fn preview_random_selection(&self) -> Option<(String, String)> {
+        let random = self.config.random.as_ref()?;
+        if !random.is_enabled() {
+            return None;
+        }
+        let interval = self.config.thought_interval.max(1) as f32;
+        let tick = (self.animation_time / interval).floor().max(0.0) as u64;
+        let phi = 0.618_033_988_749_895_f64;
+        let frac = |seed: f64| (tick as f64 * phi * seed).fract();
+
+        let cow = if random.randomizes_mascot() {
+            let mut names: Vec<&str> = forgum_platform::biome::get_all_mascots()
+                .iter()
+                .map(|m| m.name)
+                .collect();
+            names.sort_unstable();
+            let idx = (frac(1.0) * names.len() as f64) as usize % names.len();
+            names[idx].to_string()
+        } else {
+            self.config.cow.clone()
+        };
+
+        let environment = if random.randomizes_scenery() {
+            let allowed = forgum_platform::biome::get_mascot_biome(&cow).allowed_environments();
+            let idx = (frac(phi) * allowed.len() as f64) as usize % allowed.len().max(1);
+            allowed.get(idx).copied().unwrap_or("pasture").to_string()
+        } else {
+            self.config
+                .environment
+                .clone()
+                .unwrap_or_else(|| "pasture".to_string())
+        };
+        Some((cow, environment))
+    }
+
     fn render_live_preview(&self, f: &mut Frame, area: Rect) {
         let is_static = self.config.animation.as_deref().unwrap_or("dynamic") == "static";
         let quantized_t = if is_static {
@@ -7404,11 +7445,22 @@ export extern "forgum" [
             colorblind.adjust_rgb(cr, cg, cb)
         };
 
+        // `random` rotates the preview mascot and scenery over time; the
+        // saved configuration is never modified.
+        let (preview_cow, preview_env) = self.preview_random_selection().unwrap_or_else(|| {
+            (
+                self.config.cow.clone(),
+                self.config
+                    .environment
+                    .clone()
+                    .unwrap_or_else(|| "pasture".to_string()),
+            )
+        });
         let cow_art = self
             .cow_cache
-            .get(&self.config.cow)
+            .get(&preview_cow)
             .cloned()
-            .unwrap_or_else(|| self.load_cow_art(&self.config.cow));
+            .unwrap_or_else(|| self.load_cow_art(&preview_cow));
 
         let rainbow_colors = [
             Color::Red,
@@ -7491,7 +7543,7 @@ export extern "forgum" [
             }
 
             // 1.5. Procedural midground trees & flora layer (parallax scrolling, between mountains & mascot)
-            let env_style = self.config.environment.as_deref().unwrap_or("pasture");
+            let env_style = preview_env.as_str();
             let tree_layer = match env_style {
                 "forest" => {
                     "  /\\   /\\    /\\/\\    /\\   /\\/\\    /\\   /\\    /\\/\\    /\\   "
@@ -7626,7 +7678,7 @@ export extern "forgum" [
 
                 let eff =
                     if self.config.effect == "animal_natural" || self.config.effect == "default" {
-                        match self.config.cow.as_str() {
+                        match preview_cow.as_str() {
                             "duck" | "pterodactyl" | "golden-eagle" | "tweety-bird" => "fly",
                             "bunny" | "hamster" | "corgi" | "cat" | "cat2" | "catfence"
                             | "kitty" | "kitten" | "doge" | "mule" | "pig" | "ram" | "sheep"
@@ -9887,6 +9939,43 @@ mod tests {
         assert!(expanded_plural.contains("** **"));
         assert!(!expanded_plural.contains("$eyes"));
         assert!(!expanded_plural.contains('\\'));
+    }
+
+    #[test]
+    fn preview_random_rotates_and_respects_habitat() {
+        let mut app = ConfigApp::new(None, None, Some(Tab::Config));
+        app.config.thought_interval = 10;
+        app.config.random = Some(forgum_platform::protocol::RandomSetting::Bool(true));
+
+        // Walk several interval ticks: the preview mascot must actually change
+        // and every environment must suit the selected mascot.
+        let mut mascots = std::collections::BTreeSet::new();
+        for step in 0..12 {
+            app.animation_time = step as f32 * 10.0;
+            let (cow, env) = app.preview_random_selection().expect("random is enabled");
+            let biome = forgum_platform::biome::get_mascot_biome(&cow);
+            assert!(
+                biome.is_environment_compatible(&env),
+                "{cow} must not preview in {env}"
+            );
+            mascots.insert(cow);
+        }
+        assert!(
+            mascots.len() > 1,
+            "preview mascot never rotated: {mascots:?}"
+        );
+
+        // Stateless: the same time always yields the same selection.
+        app.animation_time = 30.0;
+        assert_eq!(
+            app.preview_random_selection(),
+            app.preview_random_selection()
+        );
+
+        // Disabled random keeps the configured mascot.
+        app.config.random = Some(forgum_platform::protocol::RandomSetting::Bool(false));
+        app.config.cow = "tux".into();
+        assert!(app.preview_random_selection().is_none());
     }
 
     #[test]

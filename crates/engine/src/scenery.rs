@@ -729,6 +729,85 @@ pub fn get_animal_profile(animal: &str) -> AnimalProfile {
     }
 }
 
+/// Environments that are plausible for a mascot, in catalog order.
+///
+/// Automatic scenery selection must never place a whale in a savanna or a
+/// penguin in a volcano; explicit user overrides remain honored.
+#[must_use]
+pub fn allowed_environment_styles(mascot: &str) -> Vec<EnvironmentStyle> {
+    let biome = forgum_platform::biome::get_mascot_biome(mascot);
+    EnvironmentStyle::ALL_NON_NONE
+        .iter()
+        .copied()
+        .filter(|env| biome.is_environment_compatible(env.as_str()))
+        .collect()
+}
+
+#[cfg(test)]
+mod habitat_mapping_tests {
+    use super::*;
+    use forgum_platform::biome::{get_all_mascots, get_mascot_biome};
+
+    #[test]
+    fn every_mascot_has_at_least_one_plausible_environment() {
+        for mascot in get_all_mascots() {
+            let allowed = allowed_environment_styles(mascot.name);
+            assert!(
+                !allowed.is_empty(),
+                "{} ({}) has no allowed environment",
+                mascot.name,
+                mascot.habitat()
+            );
+            // `--nocapture` prints the full mapping for review.
+            println!(
+                "{:18} {:12} {}",
+                mascot.name,
+                mascot.habitat(),
+                allowed
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
+    }
+
+    #[test]
+    fn aquatic_mascots_only_get_water_environments() {
+        let allowed = allowed_environment_styles("whale");
+        assert!(!allowed.is_empty());
+        for env in &allowed {
+            assert!(
+                matches!(
+                    env,
+                    EnvironmentStyle::Ocean | EnvironmentStyle::Arctic | EnvironmentStyle::Swamp
+                ),
+                "whale must not be placed in {env:?}"
+            );
+        }
+        assert!(allowed.contains(&EnvironmentStyle::Ocean));
+    }
+
+    #[test]
+    fn curated_themes_survive_the_habitat_filter() {
+        // The mascot's own curated place is always permitted.
+        for mascot in get_all_mascots() {
+            let curated = EnvironmentStyle::parse(mascot.environment);
+            assert!(
+                allowed_environment_styles(mascot.name).contains(&curated),
+                "{} lost its curated environment {}",
+                mascot.name,
+                mascot.environment
+            );
+        }
+        // Spot checks: a penguin can be polar, a knight can be at court.
+        assert!(allowed_environment_styles("tux").contains(&EnvironmentStyle::Arctic));
+        assert!(allowed_environment_styles("knight").contains(&EnvironmentStyle::Throne));
+        assert!(!allowed_environment_styles("knight").contains(&EnvironmentStyle::Ocean));
+        assert_eq!(get_mascot_biome("whale").habitat(), "aquatic");
+    }
+}
+
 /// Map any animal name to its signature Mountain, Road, and Environment archetype.
 pub fn resolve_archetype(animal: &str) -> (MountainStyle, RoadStyle, EnvironmentStyle) {
     let profile = get_animal_profile(animal);

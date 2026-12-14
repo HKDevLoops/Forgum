@@ -124,6 +124,59 @@ impl MascotBiomeInfo {
         matches!(self.habitat(), "terrestrial" | "amphibious")
     }
 
+    /// Environments nature permits for this mascot's habitat.
+    ///
+    /// Used to constrain automatic scenery selection: a whale must never be
+    /// dropped into a savanna or a space station. Explicit user overrides are
+    /// still honored.
+    #[must_use]
+    pub fn habitat_environments(&self) -> &'static [&'static str] {
+        match self.habitat() {
+            "aquatic" => &["ocean", "arctic", "swamp"],
+            "amphibious" => &["ocean", "arctic", "swamp", "pasture", "forest"],
+            "aerial" => &[
+                "forest", "pasture", "savanna", "arctic", "space", "hive", "jurassic", "inferno",
+            ],
+            "serpentine" => &["swamp", "savanna", "forest", "jurassic"],
+            "sedentary" => &["forest", "savanna", "arctic", "pasture"],
+            "ethereal" => &["space", "graveyard", "cyber", "throne", "inferno"],
+            "inanimate" => &[
+                "pasture",
+                "city",
+                "cyber",
+                "throne",
+                "space",
+                "graveyard",
+                "forest",
+            ],
+            _ => &[
+                "pasture", "forest", "savanna", "arctic", "jurassic", "city", "swamp",
+            ],
+        }
+    }
+
+    /// All environments this mascot may be shown in: the habitat's natural set
+    /// plus its own curated signature theme (e.g. Vader's Death Star).
+    #[must_use]
+    pub fn allowed_environments(&self) -> Vec<&'static str> {
+        let mut allowed = self.habitat_environments().to_vec();
+        if !allowed
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(self.environment))
+        {
+            allowed.push(self.environment);
+        }
+        allowed
+    }
+
+    /// Whether `environment` is plausible for this mascot's habitat.
+    #[must_use]
+    pub fn is_environment_compatible(&self, environment: &str) -> bool {
+        self.allowed_environments()
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(environment.trim()))
+    }
+
     /// Gracefully remap an incompatible locomotion or animation effect to the mascot's
     /// natural physical kinematics, returning `Some((remapped_effect, explanation))`
     /// or `None` if the effect is already compatible.
@@ -3016,4 +3069,63 @@ pub fn natural_creature_color_with_contrast(
 ) -> (u8, u8, u8) {
     let (r, g, b) = natural_creature_color(palette, rel_x, rel_y, ch);
     contrast_mode.adjust_rgb(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_mascot_has_a_known_habitat_with_allowed_environments() {
+        for mascot in &ALL_MASCOTS {
+            let habitat_set = mascot.habitat_environments();
+            assert!(
+                !habitat_set.is_empty(),
+                "{} ({}) has no habitat environments",
+                mascot.name,
+                mascot.habitat()
+            );
+            let mut seen = std::collections::BTreeSet::new();
+            for env in habitat_set {
+                assert!(seen.insert(*env), "{} lists {env} twice", mascot.name);
+            }
+            let allowed = mascot.allowed_environments();
+            assert!(
+                allowed
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(mascot.environment)),
+                "{}: curated '{}' must be allowed, got {allowed:?}",
+                mascot.name,
+                mascot.environment
+            );
+        }
+    }
+
+    #[test]
+    fn aquatic_mascots_are_never_paired_with_land_only_environments() {
+        for mascot in ALL_MASCOTS.iter().filter(|m| m.is_aquatic()) {
+            for land in ["savanna", "inferno", "space", "graveyard", "throne", "hive"] {
+                assert!(
+                    !mascot.is_environment_compatible(land),
+                    "aquatic {} must not allow {land}",
+                    mascot.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ocean_environment_is_reserved_for_water_creatures() {
+        for mascot in &ALL_MASCOTS {
+            if mascot.is_environment_compatible("ocean") {
+                assert!(
+                    matches!(mascot.habitat(), "aquatic" | "amphibious")
+                        || mascot.environment == "ocean",
+                    "{} ({}) must not be placed in the ocean",
+                    mascot.name,
+                    mascot.habitat()
+                );
+            }
+        }
+    }
 }

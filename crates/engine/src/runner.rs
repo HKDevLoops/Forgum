@@ -3773,39 +3773,38 @@ pub fn resolve_scene_randomness(
             && explicit_args.mountain.is_none());
 
     if should_randomize_env {
-        let env_slice = crate::scenery::EnvironmentStyle::ALL_NON_NONE;
+        // Only environments nature permits for this mascot's habitat.
+        let env_slice = crate::scenery::allowed_environment_styles(&scene.cow);
         let picked_env = *coords
-            .pick_from_slice(env_slice, coords.u_env)
+            .pick_from_slice(&env_slice, coords.u_env)
             .unwrap_or(&crate::scenery::EnvironmentStyle::Pasture);
         scene.environment = Some(picked_env.as_str().to_string());
 
-        // Harmonize road and mountain to the random biome if not explicitly locked or separately randomized
-        if !should_randomize_road && explicit_args.road.is_none() && scene.road.is_none() {
-            let (dyn_mtn, dyn_road) = crate::scenery::environment_scenery_defaults(picked_env);
+        // Harmonize road and mountain with the chosen environment so the
+        // layers always describe one coherent place (no magma under the sea).
+        let (dyn_mtn, dyn_road) = crate::scenery::environment_scenery_defaults(picked_env);
+        if explicit_args.road.is_none() {
             scene.road = Some(dyn_road.as_str().to_string());
-            if !should_randomize_mountain
-                && explicit_args.mountain.is_none()
-                && scene.mountain.is_none()
-            {
-                scene.mountain = Some(dyn_mtn.as_str().to_string());
-            }
         }
-    }
+        if explicit_args.mountain.is_none() {
+            scene.mountain = Some(dyn_mtn.as_str().to_string());
+        }
+    } else {
+        if should_randomize_road {
+            let road_slice = crate::scenery::RoadStyle::ALL_NON_NONE;
+            let picked_road = *coords
+                .pick_from_slice(road_slice, coords.u_road)
+                .unwrap_or(&crate::scenery::RoadStyle::Dirt);
+            scene.road = Some(picked_road.as_str().to_string());
+        }
 
-    if should_randomize_road {
-        let road_slice = crate::scenery::RoadStyle::ALL_NON_NONE;
-        let picked_road = *coords
-            .pick_from_slice(road_slice, coords.u_road)
-            .unwrap_or(&crate::scenery::RoadStyle::Dirt);
-        scene.road = Some(picked_road.as_str().to_string());
-    }
-
-    if should_randomize_mountain {
-        let mtn_slice = crate::scenery::MountainStyle::ALL_NON_NONE;
-        let picked_mtn = *coords
-            .pick_from_slice(mtn_slice, coords.u_mountain)
-            .unwrap_or(&crate::scenery::MountainStyle::Hills);
-        scene.mountain = Some(picked_mtn.as_str().to_string());
+        if should_randomize_mountain {
+            let mtn_slice = crate::scenery::MountainStyle::ALL_NON_NONE;
+            let picked_mtn = *coords
+                .pick_from_slice(mtn_slice, coords.u_mountain)
+                .unwrap_or(&crate::scenery::MountainStyle::Hills);
+            scene.mountain = Some(picked_mtn.as_str().to_string());
+        }
     }
 
     // ── 3. FX AND ANIMATIONS (STATIC & DYNAMIC) ─────────────────────────
