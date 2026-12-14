@@ -4335,6 +4335,9 @@ fn render_subcommand_with_scene(
             instance_id,
             data,
             &cmd_rx,
+            // Only a direct run owns the terminal; daemons and background
+            // attach modes must never read the user's input.
+            !args.daemon && !args.internal_daemon_runner && !args.background,
         )
     } else {
         render::render_loop_foreground(
@@ -4564,6 +4567,8 @@ fn run_daemon_child(args: cli::Args) -> ExitCode {
             instance_id,
             data,
             &Some(cmd_rx),
+            // The daemon body never reads input: the shell owns stdin.
+            false,
         )
     } else {
         render::render_loop_foreground(

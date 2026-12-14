@@ -259,7 +259,10 @@ impl AnsiRenderer {
 
         match self.mode {
             RenderMode::Banner => buf.extend_from_slice(b"\x1b8"),
-            RenderMode::Overlay => buf.extend_from_slice(b"\x1b[?25l\x1b7\x1b[?6l"),
+            // Overlay: never hide the cursor. It belongs to the user's shell
+            // prompt below the split, and hiding/reshowing it every frame
+            // makes the prompt feel unusable at high frame rates.
+            RenderMode::Overlay => buf.extend_from_slice(b"\x1b7\x1b[?6l"),
             RenderMode::Standard => buf.extend_from_slice(b"\x1b[?25l"),
         }
 
@@ -354,7 +357,8 @@ impl AnsiRenderer {
             buf.extend_from_slice(b"\x1b[0m");
         }
         if self.mode == RenderMode::Overlay {
-            buf.extend_from_slice(b"\x1b8\x1b[?25h");
+            // DECRC only: the prompt cursor was never hidden.
+            buf.extend_from_slice(b"\x1b8");
         }
         out.write_all(buf)
     }
@@ -382,8 +386,9 @@ impl Renderer for AnsiRenderer {
         if self.mode == RenderMode::Banner {
             buf.extend_from_slice(b"\x1b8");
         } else if self.mode == RenderMode::Overlay {
-            // Atomically hide cursor, save cursor position/attributes, and ensure origin mode is OFF
-            buf.extend_from_slice(b"\x1b[?25l\x1b7\x1b[?6l");
+            // Save cursor position/attributes and ensure origin mode is OFF.
+            // Never hide the cursor: it belongs to the user's shell prompt.
+            buf.extend_from_slice(b"\x1b7\x1b[?6l");
         } else {
             // Full-screen mode: hide cursor so it never flickers across drawn damage cells
             buf.extend_from_slice(b"\x1b[?25l");
@@ -513,8 +518,8 @@ impl Renderer for AnsiRenderer {
             buf.extend_from_slice(b"\x1b[0m");
         }
         if self.mode == RenderMode::Overlay {
-            // DECRC: restore cursor position/attributes and unhide atomically so shell prompt cursor remains crisp
-            buf.extend_from_slice(b"\x1b8\x1b[?25h");
+            // DECRC only: the prompt cursor was never hidden.
+            buf.extend_from_slice(b"\x1b8");
         }
         out.write_all(buf)
     }

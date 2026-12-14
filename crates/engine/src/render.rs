@@ -146,6 +146,9 @@ pub fn render_loop_background(
     instance_id: u32,
     data_dir: PathBuf,
     cmd_rx: &Option<crossbeam_channel::Receiver<ControlCmd>>,
+    // True only for a direct invocation that still owns the terminal; shell
+    // integration and daemons must never read the user's input.
+    allow_input: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _signals = SignalGuard::install(shutdown.clone())?;
 
@@ -235,6 +238,7 @@ pub fn render_loop_background(
         overlay_rows,
         overlay_cols,
         forgum_platform::parent_pid(),
+        allow_input,
     )
 }
 

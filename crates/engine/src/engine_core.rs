@@ -1542,6 +1542,8 @@ struct RenderState {
     /// Reused prefix buffer for presenter frames (resize/full-redraw
     /// clears, generated allocation-free into this Vec).
     prefix_buf: Vec<u8>,
+    /// Last time the split margins were (re-)asserted.
+    last_margin_assert: Instant,
 }
 
 impl RenderState {
@@ -1579,6 +1581,7 @@ impl RenderState {
             guard: None,
             presenter,
             prefix_buf: Vec::with_capacity(4096),
+            last_margin_assert: Instant::now(),
         }
     }
 
@@ -1613,6 +1616,7 @@ impl RenderState {
             guard: None,
             presenter,
             prefix_buf: Vec::with_capacity(4096),
+            last_margin_assert: Instant::now(),
         }
     }
 
@@ -1667,6 +1671,41 @@ impl RenderState {
             guard,
             presenter,
             prefix_buf: Vec::with_capacity(4096),
+            last_margin_assert: Instant::now(),
+        }
+    }
+
+    /// Re-assert the split margins once per second.
+    ///
+    /// Some shells/readline implementations reset DECSTBM on redraw; without
+    /// a periodic re-assert the split silently collapses and the animation
+    /// starts overwriting the prompt. Save/restore keeps the prompt cursor
+    /// untouched. Buffered into the presenter prefix when one is active.
+    fn maybe_reassert_margins(&mut self, rows: usize) {
+        const MARGIN_REASSERT_INTERVAL: Duration = Duration::from_secs(1);
+        if !(self.is_overlay && self.split_scroll)
+            || self.last_margin_assert.elapsed() < MARGIN_REASSERT_INTERVAL
+        {
+            return;
+        }
+        self.last_margin_assert = Instant::now();
+        let total_rows = forgum_platform::terminal_size().1 as usize;
+        let mut buf: Vec<u8> = Vec::with_capacity(32);
+        match crate::split_scroll::split_margins(rows, total_rows) {
+            Some((top, bottom)) => {
+                buf.extend_from_slice(b"\x1b7\x1b[?6l\x1b[");
+                renderer::push_u32_decimal(&mut buf, top as u32);
+                buf.push(b';');
+                renderer::push_u32_decimal(&mut buf, bottom as u32);
+                buf.extend_from_slice(b"r\x1b8");
+            }
+            None => buf.extend_from_slice(b"\x1b7\x1b[?6l\x1b[r\x1b8"),
+        }
+        if self.presenter.is_some() {
+            self.prefix_buf.extend_from_slice(&buf);
+        } else {
+            let _ = self.out.write_all(&buf);
+            let _ = self.out.flush();
         }
     }
 
@@ -1790,6 +1829,9 @@ impl RenderState {
             let _ = self.out.write_all(&buf);
             let _ = self.out.flush();
         }
+        if self.presenter.is_none() {
+            self.maybe_reassert_margins(rows);
+        }
 
         // Presenter path (runtime-probe-gated): the whole frame —
         // split-guard writes, resize/full-redraw prefix, DEC 2026 markers,
@@ -1798,6 +1840,7 @@ impl RenderState {
         // untouched for terminals where the probe did not enable sync.
         if self.presenter.is_some() {
             self.build_presenter_prefix(dims_changed, cols, rows, full_redraw);
+            self.maybe_reassert_margins(rows);
             let just_resumed = self.guard.as_mut().is_some_and(|g| g.take_just_resumed());
             let full_damage: Vec<(usize, usize)>;
             let active_damage = if just_resumed {
@@ -2418,6 +2461,9 @@ pub fn run_engine_overlay(
     overlay_rows: usize,
     overlay_cols: usize,
     parent_pid: Option<u32>,
+    // Direct invocations keep q/Esc/Ctrl+C working so the shell prompt is
+    // handed back; daemons must never read input (the shell owns it).
+    allow_input: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let caps = forgum_platform::detect_capabilities();
     let total_cols = caps.width.max(20) as usize;
@@ -2563,6 +2609,23 @@ pub fn run_engine_overlay(
             if Instant::now() >= dl {
                 shutdown.trigger();
                 break;
+            }
+        }
+        // A direct split run owns the terminal (the shell waits for it), so
+        // q/Esc/Ctrl+C must return control to the prompt. Daemons and shell
+        // integration pass allow_input = false and never touch stdin.
+        if allow_input && crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+            if let Ok(crossterm::event::Event::Key(key)) = crossterm::event::read() {
+                use crossterm::event::{KeyCode, KeyModifiers};
+                if (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+                    || matches!(
+                        key.code,
+                        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc
+                    )
+                {
+                    shutdown.trigger();
+                    break;
+                }
             }
         }
         let (w_u16, h_u16) = forgum_platform::terminal_size();
