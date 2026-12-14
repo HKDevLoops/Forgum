@@ -1504,10 +1504,12 @@ impl Effect for WalkEffect {
     }
 
     fn render_subpixel(&self, fb: &mut FrameBuffer, time: f32, alpha: f32) {
-        // Stride-Velocity Coupling strictly coupled to linear velocity vx (eliminating treadmill sliding)
+        // Stride-Velocity Coupling strictly coupled to linear velocity vx (eliminating treadmill sliding).
+        // Phase comes from travelled distance, not x, so the gait never snaps
+        // when the mascot wraps from one terminal edge to the other.
         let step_len = (8.0 / self.speed.max(0.1)).clamp(2.0, 16.0);
-        let disp = if self.body.x.abs() > 0.001 {
-            self.body.stride_phase_subpixel(step_len, alpha) * step_len
+        let disp = if self.body.distance > 0.001 {
+            self.body.gait_phase_subpixel(step_len, alpha) * step_len
         } else {
             (self.body.vx * time).abs()
         };

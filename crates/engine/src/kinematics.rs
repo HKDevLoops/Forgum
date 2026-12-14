@@ -44,6 +44,11 @@ pub struct KinematicBody {
     pub facing_right: bool,
     pub last_cols: usize,
     pub last_rows: usize,
+    /// Monotonic ground distance travelled. Unlike `x`, it never jumps when
+    /// the creature wraps from one edge to the other, so gait phase stays
+    /// continuous across edge transitions.
+    pub distance: f32,
+    prev_distance: f32,
 }
 
 impl KinematicBody {
@@ -64,6 +69,8 @@ impl KinematicBody {
             facing_right: true,
             last_cols: 0,
             last_rows: 0,
+            distance: 0.0,
+            prev_distance: 0.0,
         }
     }
 
@@ -86,6 +93,7 @@ impl KinematicBody {
     pub fn update(&mut self, dt: f32, total_time: f32, cols: usize, rows: usize) {
         self.prev_x = self.x;
         self.prev_y = self.y;
+        self.prev_distance = self.distance;
 
         let max_x = cols.saturating_sub(self.width) as f32;
         let max_y = rows.saturating_sub(self.height) as f32;
@@ -123,12 +131,15 @@ impl KinematicBody {
                     &mut self.x,
                     &mut self.y,
                 );
+                self.distance += (self.x - self.prev_x).abs();
             }
             BoundsMode::Wrap => {
                 self.vx += self.ax * dt;
                 self.vy += self.ay * dt;
                 self.x += self.vx * dt;
                 self.y += self.vy * dt;
+                // Path length, measured before the edge wrap teleports x.
+                self.distance += (self.vx * dt).abs();
 
                 self.facing_right = self.vx >= 0.0;
 
@@ -154,6 +165,7 @@ impl KinematicBody {
                 self.vy += self.ay * dt;
                 self.x += self.vx * dt;
                 self.y += self.vy * dt;
+                self.distance += (self.vx * dt).abs();
 
                 let limit_x = max_x.max(0.0);
                 let limit_y = max_y.max(0.0);
@@ -181,6 +193,7 @@ impl KinematicBody {
                 self.vy += self.ay * dt;
                 self.x += self.vx * dt;
                 self.y += self.vy * dt;
+                self.distance += (self.vx * dt).abs();
 
                 self.x = self.x.clamp(0.0, max_x.max(0.0));
                 self.y = self.y.clamp(0.0, max_y.max(0.0));
@@ -290,6 +303,34 @@ impl KinematicBody {
         } else {
             phase
         }
+    }
+
+    /// Gait phase [0.0, 1.0) derived from travelled distance instead of `x`.
+    ///
+    /// `stride_phase` resets when the creature wraps edges, snapping every
+    /// limb mid-step. Distance is monotonic, so the gait cycle stays
+    /// continuous across wraps.
+    #[must_use]
+    pub fn gait_phase(&self, step_length: f32) -> f32 {
+        let step = if step_length.abs() < 0.001 {
+            1.0
+        } else {
+            step_length.abs()
+        };
+        (self.distance / step).rem_euclid(1.0)
+    }
+
+    /// Subpixel-interpolated [`gait_phase`] for render factor `alpha`.
+    #[must_use]
+    pub fn gait_phase_subpixel(&self, step_length: f32, alpha: f32) -> f32 {
+        let step = if step_length.abs() < 0.001 {
+            1.0
+        } else {
+            step_length.abs()
+        };
+        let a = alpha.clamp(0.0, 1.0);
+        let d = self.prev_distance + (self.distance - self.prev_distance) * a;
+        (d / step).rem_euclid(1.0)
     }
 }
 
@@ -1243,6 +1284,60 @@ mod tests {
         assert_eq!(body.stride_phase(4.0), 0.5);
         body.x = 4.0;
         assert_eq!(body.stride_phase(4.0), 0.0);
+    }
+
+    #[test]
+    fn gait_phase_is_continuous_across_edge_wraps() {
+        // A fast walker crosses the viewport several times.
+        let mut body = KinematicBody::new(10, 5, BoundsMode::Wrap);
+        body.vx = 40.0;
+        body.x = 0.0;
+        let step = 4.0;
+        let dt = 0.01; // expected phase delta = 40 * 0.01 / 4 = 0.1
+        let mut prev = body.gait_phase(step);
+        let mut wraps = 0usize;
+        let mut max_delta = 0.0f32;
+        let mut prev_x = body.x;
+        for i in 1..=600 {
+            body.update(dt, i as f32 * dt, 80, 24);
+            if body.x < prev_x {
+                wraps += 1;
+            }
+            prev_x = body.x;
+            let cur = body.gait_phase(step);
+            // Forward delta on the phase circle.
+            let delta = (cur - prev).rem_euclid(1.0);
+            max_delta = max_delta.max(delta);
+            prev = cur;
+        }
+        assert!(
+            wraps >= 2,
+            "test must actually cross the edge, wraps={wraps}"
+        );
+        assert!(
+            max_delta < 0.2,
+            "gait phase jumped {max_delta} (expected ~0.1 per step); wraps={wraps}"
+        );
+    }
+
+    #[test]
+    fn gait_phase_subpixel_brackets_between_frames() {
+        let mut body = KinematicBody::new(10, 5, BoundsMode::Wrap);
+        body.vx = 10.0;
+        for i in 1..=20 {
+            body.update(0.02, i as f32 * 0.02, 80, 24);
+        }
+        let step = 4.0;
+        let prev = (body.prev_distance / step).rem_euclid(1.0);
+        let cur = body.gait_phase(step);
+        let mid = body.gait_phase_subpixel(step, 0.5);
+        let arc = |from: f32, to: f32| (to - from).rem_euclid(1.0);
+        assert!(
+            arc(prev, mid) <= arc(prev, cur) + 1e-4,
+            "interpolated phase {mid} must lie on the forward arc {prev}..{cur}"
+        );
+        // Monotonic distance: interpolation never rewinds below the previous frame.
+        assert!(body.prev_distance <= body.distance);
     }
 
     #[test]

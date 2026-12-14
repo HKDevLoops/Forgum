@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Infinite animations now stay stoppable with `q`/Ctrl+C when the config contains a bare `split_mode` preference: split dispatch is reserved for background/shell-integration runs (hooks pass `--background`), and an explicit CLI `--split-mode` still selects it.
 - `random` now re-rolls during a run: every `thought_interval` seconds it rotates the mascot, scenery (environment/road/mountain) and effect for the categories it enables, in addition to the thought text. Previously mascot/scenery/effect were chosen only once at startup, so an infinite animation never appeared to rotate.
 - Habitat-remap hints are emitted at most once per process: stderr writes during an animation scrolled the alternate screen and left stale/duplicated mascot rows.
+- Gait phase is now derived from travelled distance (`KinematicBody::gait_phase` / `gait_phase_subpixel`) instead of `x`, so all four limbs no longer snap mid-step when the mascot wraps from one terminal edge to the other. Walk rendering uses the continuous phase; regression tests cover multi-wrap continuity and subpixel interpolation.
 
 ---
 
