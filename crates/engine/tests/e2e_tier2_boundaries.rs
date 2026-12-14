@@ -175,11 +175,12 @@ fn t2_boundary_timing_saturating_frame_multiplication() {
 #[test]
 fn t2_boundary_large_mascot_dragon_22_lines() {
     let config = SceneConfig::default();
-    // 22 lines tall on standard 80x24: clamped to 20 to protect prompt headroom
+    // 22 lines tall on standard 80x24: clamped to 19 so the overlay plus the
+    // separator row still leave 4 shell rows below the scroll region.
     let (_, rows_std) = compute_reserved_dimensions(80, 24, 22, &config);
     assert_eq!(
-        rows_std, 20,
-        "Standard 80x24 clamps 22-line dragon to 20 rows"
+        rows_std, 19,
+        "Standard 80x24 clamps 22-line dragon to 19 rows"
     );
 
     // On tall 100x50: full 22 lines allocated
@@ -200,11 +201,11 @@ fn t2_boundary_large_mascot_charizard_41_lines() {
         "60-row terminal allocates full 41 lines for charizard"
     );
 
-    // On 80x24: clamped to 20
+    // On 80x24: clamped to 19 (4 shell rows stay below the scroll region)
     let (_, rows_clamped) = compute_reserved_dimensions(80, 24, 41, &config);
     assert_eq!(
-        rows_clamped, 20,
-        "24-row terminal clamps 41-line charizard to 20 rows"
+        rows_clamped, 19,
+        "24-row terminal clamps 41-line charizard to 19 rows"
     );
 }
 

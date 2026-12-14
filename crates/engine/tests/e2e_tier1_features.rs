@@ -472,11 +472,12 @@ fn t1_f07_test03_elephant_tall_mascot_reserves_sufficient_rows() {
 #[test]
 fn t1_f07_test04_prompt_headroom_preserved_on_constrained_viewport() {
     let config = SceneConfig::default();
-    // On 80x24 terminal with charizard (41 lines), total_rows.saturating_sub(4) = 20
+    // On 80x24 with charizard (41 lines): the overlay plus separator row must
+    // leave 4 shell rows below the scroll region, so 24 - 5 = 19.
     let (_, rows) = compute_reserved_dimensions(80, 24, 41, &config);
     assert_eq!(
-        rows, 20,
-        "Prompt headroom must clamp reservation to 20 rows on 24-row terminal"
+        rows, 19,
+        "Prompt headroom must clamp reservation to 19 rows on 24-row terminal"
     );
 }
 

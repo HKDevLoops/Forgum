@@ -38,9 +38,10 @@ fn compute_reserved_dimensions_tall_mascot_adaptive_sizing() {
     let (_, rows_tall) = compute_reserved_dimensions(140, 60, 41, &config);
     assert_eq!(rows_tall, 41);
 
-    // In a vertically constrained terminal (35 rows): safe prompt headroom (35 - 4 = 31) bounds reservation cleanly
+    // In a vertically constrained terminal (35 rows): the overlay plus one
+    // separator row must still leave 4 rows for the prompt (35 - 5 = 30).
     let (_, rows_constrained) = compute_reserved_dimensions(140, 35, 41, &config);
-    assert_eq!(rows_constrained, 31);
+    assert_eq!(rows_constrained, 30);
 }
 
 #[test]
@@ -86,9 +87,10 @@ fn compute_reserved_dimensions_tall_mascots_automatic_reservation() {
     assert_eq!(cols_charizard, 120);
     assert_eq!(rows_charizard, 41);
 
-    // In a 40-row terminal, Charizard (41 lines) is clamped to max safe rows (40 - 4 = 36)
+    // In a 40-row terminal, Charizard (41 lines) is clamped so the prompt
+    // keeps 4 rows below the scroll region (40 - 5 = 35).
     let (_, rows_charizard_clamped) = compute_reserved_dimensions(120, 40, 41, &config);
-    assert_eq!(rows_charizard_clamped, 36);
+    assert_eq!(rows_charizard_clamped, 35);
 
     // Elephant / Moojira (e.g. 28 lines) in an 80-row terminal receives full height (28 rows)
     let (_, rows_elephant) = compute_reserved_dimensions(120, 80, 28, &config);
@@ -126,10 +128,10 @@ fn compute_reserved_dimensions_preserves_prompt_headroom() {
         ..Default::default()
     };
 
-    // Constrained vertical space: 10 rows total
-    // Safe prompt headroom mandates at least 4 rows for prompt/shell
+    // Constrained vertical space: 10 rows total.
+    // 4 prompt rows below the scroll region require overlay <= total - 5.
     let (_, rows) = compute_reserved_dimensions(80, 10, 8, &config);
-    assert_eq!(rows, 6); // 10 - 4 = 6 max safe rows
+    assert_eq!(rows, 5);
 
     // Extremely constrained vertical space: 5 rows total
     let (_, rows_tiny) = compute_reserved_dimensions(80, 5, 8, &config);
@@ -146,10 +148,10 @@ fn compute_reserved_dimensions_explicit_overrides() {
     assert_eq!(cols, 100);
     assert_eq!(rows, 14);
 
-    // Explicit reserve_rows clamped by safe prompt headroom
+    // Explicit reserve_rows clamped so the prompt keeps 4 rows
     config.reserve_rows = Some(28);
     let (_, rows_clamped) = compute_reserved_dimensions(100, 30, 6, &config);
-    assert_eq!(rows_clamped, 26); // 30 - 4 = 26
+    assert_eq!(rows_clamped, 25); // 30 - 5 = 25
 
     // Explicit reserve_cols
     config.reserve_rows = None;

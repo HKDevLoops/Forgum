@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gait phase is now derived from travelled distance (`KinematicBody::gait_phase` / `gait_phase_subpixel`) instead of `x`, so all four limbs no longer snap mid-step when the mascot wraps from one terminal edge to the other. Walk rendering uses the continuous phase; regression tests cover multi-wrap continuity and subpixel interpolation.
 - Random scenery is now habitat-restricted for all 132 mascots (`MascotBiomeInfo::habitat_environments` / `allowed_environments`): a whale only rotates through ocean/arctic/swamp, never a savanna or space station. Road and mountain are harmonized with the chosen environment instead of being randomized independently (no magma under the sea). Applies to startup resolution and runtime `random` rotation; explicit user overrides are still honored.
 - The TUI live preview now reflects `random`: it deterministically rotates mascot and scenery once per `thought_interval` (stateless, never mutating the saved configuration) and keeps scenery habitat-compatible.
+- Split-scroll margin lifecycle: a single `split_margins` helper now drives the initial DECSTBM set, resize re-assertions and the overlay guard, so the shell always keeps at least 4 rows below the scroll region and a shrinking terminal can never leave stale margins. The non-presenter (legacy) path now also updates margins on resize, which previously left them at the old size.
 
 ---
 

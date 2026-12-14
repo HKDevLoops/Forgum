@@ -1625,12 +1625,16 @@ impl RenderState {
         out: OutputHandle,
         subcell: crate::framebuffer::SubCellMode,
     ) -> Self {
-        let scroll_top = (overlay_rows + 2).min(total_rows);
+        // No usable split: the guard restores full-screen scrolling instead of
+        // re-asserting a degenerate (one-row) scroll region.
+        let (scroll_top, scroll_bottom) =
+            crate::split_scroll::split_margins(overlay_rows, total_rows)
+                .unwrap_or((1, total_rows.max(1)));
         let guard = if split_scroll {
             Some(crate::split_scroll::SplitOverlayGuard::new(
                 parent_pid,
                 scroll_top,
-                total_rows,
+                scroll_bottom,
                 overlay_rows,
             ))
         } else {
@@ -1684,27 +1688,13 @@ impl RenderState {
         let _ = cols;
 
         if dims_changed && self.is_overlay && self.split_scroll {
-            let total_rows = forgum_platform::terminal_size().1 as usize;
-            self._total_rows = total_rows;
-            if total_rows > rows + 2 {
-                let scroll_top = (rows + 2).min(total_rows);
-                self.prefix_buf.extend_from_slice(b"\x1b7\x1b[?6l\x1b[");
-                renderer::push_u32_decimal(&mut self.prefix_buf, scroll_top as u32);
-                self.prefix_buf.push(b';');
-                renderer::push_u32_decimal(&mut self.prefix_buf, total_rows as u32);
-                self.prefix_buf.extend_from_slice(b"r\x1b8");
-                if let Some(ref mut guard) = self.guard {
-                    guard.update_dimensions(scroll_top, total_rows, rows);
-                }
-            }
-            if self.overlay_rows > rows {
-                for y in (rows + 1)..=self.overlay_rows {
-                    self.prefix_buf.extend_from_slice(b"\x1b7\x1b[");
-                    renderer::push_u32_decimal(&mut self.prefix_buf, y as u32);
-                    self.prefix_buf.extend_from_slice(b";1H\x1b[2K\x1b8");
-                }
-            }
-            self.overlay_rows = rows;
+            append_overlay_resize(
+                &mut self.guard,
+                &mut self.overlay_rows,
+                &mut self._total_rows,
+                rows,
+                &mut self.prefix_buf,
+            );
         }
 
         if dims_changed && self.is_banner {
@@ -1782,6 +1772,23 @@ impl RenderState {
             self.front.resize(expected, Cell::default());
             self.cols = cols;
             self.rows = rows;
+        }
+
+        // Legacy path: the split margins must also follow a resize. Without
+        // this, a terminal resize leaves DECSTBM margins from the old size
+        // (or none at all) for every terminal that does not negotiate the
+        // DEC 2026 presenter.
+        if self.presenter.is_none() && dims_changed && self.is_overlay && self.split_scroll {
+            let mut buf: Vec<u8> = Vec::with_capacity(256);
+            append_overlay_resize(
+                &mut self.guard,
+                &mut self.overlay_rows,
+                &mut self._total_rows,
+                rows,
+                &mut buf,
+            );
+            let _ = self.out.write_all(&buf);
+            let _ = self.out.flush();
         }
 
         // Presenter path (runtime-probe-gated): the whole frame —
@@ -1979,6 +1986,49 @@ fn render_thread(mut state: RenderState, handoff: Arc<LatestFrameHandoff>, shutd
             .write_all(b"\x1b[r\x1b[?6l\x1b[?69l\x1b[0m\x1b[?25h\n");
     }
     let _ = state.out.flush();
+}
+
+/// Append the DECSTBM updates needed after a split-overlay resize to `buf`:
+/// re-assert clamped margins (or reset them when the terminal is too small),
+/// clear rows the shrunken overlay no longer covers, and keep the guard in
+/// sync. Shared by the presenter prefix and the legacy direct-write path.
+fn append_overlay_resize(
+    guard: &mut Option<crate::split_scroll::SplitOverlayGuard>,
+    overlay_rows: &mut usize,
+    total_rows_state: &mut usize,
+    rows: usize,
+    buf: &mut Vec<u8>,
+) {
+    let total_rows = forgum_platform::terminal_size().1 as usize;
+    *total_rows_state = total_rows;
+    match crate::split_scroll::split_margins(rows, total_rows) {
+        Some((scroll_top, scroll_bottom)) => {
+            buf.extend_from_slice(b"\x1b7\x1b[?6l\x1b[");
+            renderer::push_u32_decimal(buf, scroll_top as u32);
+            buf.push(b';');
+            renderer::push_u32_decimal(buf, scroll_bottom as u32);
+            buf.extend_from_slice(b"r\x1b8");
+            if let Some(g) = guard {
+                g.update_dimensions(scroll_top, scroll_bottom, rows);
+            }
+        }
+        None => {
+            // Terminal shrank below the split threshold: never keep stale
+            // margins from the larger size.
+            buf.extend_from_slice(b"\x1b7\x1b[?6l\x1b[r\x1b8");
+            if let Some(g) = guard {
+                g.update_dimensions(1, total_rows.max(1), rows);
+            }
+        }
+    }
+    if *overlay_rows > rows {
+        for y in (rows + 1)..=*overlay_rows {
+            buf.extend_from_slice(b"\x1b7\x1b[");
+            renderer::push_u32_decimal(buf, y as u32);
+            buf.extend_from_slice(b";1H\x1b[2K\x1b8");
+        }
+    }
+    *overlay_rows = rows;
 }
 
 // ── Public API ─────────────────────────────────────────────────────
@@ -2373,7 +2423,9 @@ pub fn run_engine_overlay(
     let total_cols = caps.width.max(20) as usize;
     let total_rows = caps.height.max(1) as usize;
     let cols = overlay_cols.min(total_cols).max(20);
-    let rows = overlay_rows.min(total_rows.saturating_sub(4)).max(1);
+    let rows = overlay_rows
+        .min(crate::split_scroll::max_overlay_rows(total_rows))
+        .max(1);
 
     if cols < 20 || rows < 1 {
         let cow_display = composed_text.unwrap_or(&config.text);
@@ -2391,12 +2443,13 @@ pub fn run_engine_overlay(
     // Mode 1: Pure DECSTBM margin split
     // Only lock scroll margins if enabled AND the terminal emulator supports DECSTBM
     let can_split_scroll = config.split_scroll && caps.emulator.supports_decstbm();
-    if can_split_scroll && total_rows > rows + 2 {
-        let scroll_top = (rows + 2).min(total_rows);
-        let _ = out.write_all(
-            format!("\x1b[?6l\x1b[{scroll_top};{total_rows}r\x1b[{scroll_top};1H").as_bytes(),
-        );
-        let _ = out.flush();
+    if can_split_scroll {
+        if let Some((scroll_top, bottom)) = crate::split_scroll::split_margins(rows, total_rows) {
+            let _ = out.write_all(
+                format!("\x1b[?6l\x1b[{scroll_top};{bottom}r\x1b[{scroll_top};1H").as_bytes(),
+            );
+            let _ = out.flush();
+        }
     }
 
     crate::log_info!(

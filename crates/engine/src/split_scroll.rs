@@ -115,6 +115,36 @@ pub fn strip_split_mode_flag(args: &[String]) -> Vec<String> {
     out
 }
 
+/// Minimum rows the shell keeps below the split overlay.
+pub const MIN_PROMPT_ROWS: usize = 4;
+
+/// Highest overlay row count that still leaves [`MIN_PROMPT_ROWS`] for the
+/// shell, given the terminal height.
+///
+/// The overlay occupies rows `1..=overlay_rows` and the scroll region starts
+/// at `overlay_rows + 2` (one separator row), so the shell gets
+/// `total_rows - overlay_rows - 1` rows.
+#[inline]
+#[must_use]
+pub fn max_overlay_rows(total_rows: usize) -> usize {
+    total_rows.saturating_sub(MIN_PROMPT_ROWS + 1).max(1)
+}
+
+/// DECSTBM margins `(top, bottom)` for a split overlay, or `None` when the
+/// terminal is too short to keep both the animation and a usable prompt.
+///
+/// Single source of truth for the initial margin set, resize re-assertions
+/// and the overlay guard, so a shrinking terminal can never leave stale
+/// margins behind.
+#[inline]
+#[must_use]
+pub fn split_margins(overlay_rows: usize, total_rows: usize) -> Option<(usize, usize)> {
+    if total_rows < overlay_rows + MIN_PROMPT_ROWS + 1 || total_rows < MIN_PROMPT_ROWS + 3 {
+        return None;
+    }
+    Some(((overlay_rows + 2).min(total_rows), total_rows))
+}
+
 /// Format the DECSTBM escape sequence to set scroll margins between `top` and `bottom` (1-indexed).
 #[inline]
 #[must_use]
@@ -182,9 +212,8 @@ pub fn compute_reserved_dimensions_with_cols(
         mascot_lines
     };
 
-    // Guarantee user gets at least 4 prompt rows in unreserved area if total_rows allows
-    let max_safe_rows = total_rows.saturating_sub(4).max(1);
-    let rows = raw_rows.min(max_safe_rows).max(1);
+    // Guarantee the user keeps MIN_PROMPT_ROWS rows below the scroll region.
+    let rows = raw_rows.min(max_overlay_rows(total_rows)).max(1);
 
     (cols, rows)
 }
@@ -360,6 +389,34 @@ mod tests {
         assert_eq!(format_decstbm(11, 40), "\x1b[11;40r");
         assert_eq!(format_reset_decstbm(), "\x1b[r");
         assert_eq!(format_clear_line(12), "\x1b7\x1b[12;1H\x1b[2K\x1b8");
+    }
+
+    #[test]
+    fn split_margins_keep_a_usable_prompt_region() {
+        // 24 rows, 10 overlay: scroll region 12..24 -> 13 shell rows.
+        assert_eq!(split_margins(10, 24), Some((12, 24)));
+        // Huge overlay: the shell keeps at least MIN_PROMPT_ROWS rows.
+        let overlay = max_overlay_rows(24);
+        assert_eq!(overlay, 19);
+        let (top, bottom) = split_margins(overlay, 24).expect("margins");
+        assert_eq!(bottom, 24);
+        assert!(
+            24 - top + 1 >= MIN_PROMPT_ROWS,
+            "shell region {top}..{bottom}"
+        );
+        // Too small for a split: no margins at all (never stale ones).
+        assert_eq!(split_margins(20, 24), None);
+        assert_eq!(split_margins(10, 12), None);
+        assert_eq!(split_margins(5, 6), None);
+    }
+
+    #[test]
+    fn reserved_dimensions_never_starve_the_prompt() {
+        let config = SceneConfig::default();
+        // A mascot taller than the terminal must still leave 4 prompt rows.
+        let (_, rows) = compute_reserved_dimensions(80, 24, 60, &config);
+        assert_eq!(rows, max_overlay_rows(24));
+        assert!(24 > rows + MIN_PROMPT_ROWS);
     }
 
     #[test]
